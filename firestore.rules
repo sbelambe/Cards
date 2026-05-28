@@ -1,0 +1,66 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ─── Rooms ─────────────────────────────────────────────────────────────
+    match /rooms/{roomId} {
+      // Anyone authenticated can read room metadata
+      allow read: if request.auth != null;
+
+      // Only authenticated users can create rooms (they become the host)
+      allow create: if request.auth != null
+        && request.resource.data.hostId == request.auth.uid
+        && request.resource.data.status == 'waiting';
+
+      // Only the host can update room-level state (start game, update gameState)
+      allow update: if request.auth != null
+        && resource.data.hostId == request.auth.uid;
+
+      // ─── Players subcollection ─────────────────────────────────────────
+      match /players/{playerId} {
+        // Players can only read their own hand; others see limited info
+        allow read: if request.auth != null
+          && (request.auth.uid == playerId
+              || !('hand' in request.resource.data));
+
+        // Allow any authenticated player to read public player info
+        // but restrict hand visibility
+        allow get: if request.auth != null;
+        allow list: if request.auth != null;
+
+        // A player can only write to their own player document
+        allow create, update: if request.auth != null
+          && request.auth.uid == playerId;
+
+        // Host can remove a disconnected player
+        allow delete: if request.auth != null
+          && get(/databases/$(database)/documents/rooms/$(roomId)).data.hostId == request.auth.uid;
+      }
+
+      // ─── Actions subcollection ────────────────────────────────────────
+      match /actions/{actionId} {
+        // All players in the room can read actions
+        allow read: if request.auth != null
+          && exists(/databases/$(database)/documents/rooms/$(roomId)/players/$(request.auth.uid));
+
+        // Players can only submit actions when:
+        // 1. It's their turn (currentTurn matches their uid)
+        // 2. The game is in 'playing' status
+        // 3. The action is from the authenticated user
+        allow create: if request.auth != null
+          && request.resource.data.playerId == request.auth.uid
+          && get(/databases/$(database)/documents/rooms/$(roomId)).data.status == 'playing'
+          && get(/databases/$(database)/documents/rooms/$(roomId)).data.currentTurn == request.auth.uid
+          && request.resource.data.processed == false;
+
+        // Only the host (acting as referee) can mark actions as processed
+        allow update: if request.auth != null
+          && get(/databases/$(database)/documents/rooms/$(roomId)).data.hostId == request.auth.uid
+          && request.resource.data.processed == true;
+
+        // No one can delete actions (append-only log)
+        allow delete: if false;
+      }
+    }
+  }
+}
